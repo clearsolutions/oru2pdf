@@ -1,0 +1,178 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Config is loaded from a YAML file; see ExampleConfig for documentation.
+type Config struct {
+	Listen        string   `yaml:"listen"`
+	OutputDir     string   `yaml:"output_dir"`
+	FallbackDir   string   `yaml:"fallback_dir"`
+	Filename      string   `yaml:"filename"`
+	Language      string   `yaml:"language"`
+	Interval      Duration `yaml:"interval"`
+	IdleClose     Duration `yaml:"idle_close"`
+	SpotImmediate bool     `yaml:"spot_immediate"`
+	Include       []string `yaml:"include"`
+	SkipWaveforms bool     `yaml:"skip_waveforms"`
+	IncludeAlarms bool     `yaml:"include_alarms"`
+	// WriteWithoutPatient: also write PDFs for messages without a patient ID.
+	WriteWithoutPatient bool   `yaml:"write_without_patient"`
+	RawDir              string `yaml:"raw_dir"`
+	RawKeepDays         int    `yaml:"raw_keep_days"`
+	LogFile             string `yaml:"log_file"`
+	LogMaxMB            int    `yaml:"log_max_mb"`
+	LogKeep             int    `yaml:"log_keep"`
+	Debug               bool   `yaml:"debug"`
+}
+
+const ExampleConfig = `# oru2pdf configuration
+# Address the GW1 gateway sends ORU messages to (configure as a channel in
+# Config tool -> Network Configuration -> Channel configuration).
+listen: "0.0.0.0:3360"
+
+# Folder where PDF files are written. Created if missing.
+output_dir: "C:\\oru2pdf\\reports"
+
+# Optional local folder used when output_dir is not reachable (e.g. a network
+# share that is down). PDFs land here and are moved to output_dir automatically
+# as soon as it is reachable again (checked every minute).
+fallback_dir: "C:\\oru2pdf\\fallback"
+
+# File name template. Placeholders:
+#   {pid} {name} {lastname} {firstname} {bed} {dept} {device}
+#   {date} {time} (YYYYMMDD / HHMMSS of PDF creation)
+#   {kind} (periodic / aperiodic / alarm) {msgid} (MSH-10 of first message)
+# Characters not allowed in Windows file names are replaced by '_'.
+filename: "{pid}_{name}_{date}_{time}_{kind}.pdf"
+
+# Language of the fixed texts in the PDF: en, fr or nl. Parameter names and
+# units come from the monitor and are not translated.
+language: en
+
+# How often a PDF is written for periodic (streaming) data.
+#   0   -> one PDF per received message
+#   15m -> first periodic message of a patient: PDF at once (initial report),
+#          then one PDF per patient every 15 minutes with the latest value of
+#          every parameter received in that window
+interval: 15m
+
+# Close a patient when no periodic data arrived for this long (discharge,
+# monitor disconnected, connection lost): the final report with the data
+# received so far is written at once instead of at the end of the interval.
+# New data after that starts again with an initial report. Must be longer than
+# the gateway's periodic send interval (60 s by default). 0 = off.
+idle_close: 2m
+
+# Spot measurements (NIBP, quick temp, score, ...) and alarms get their own
+# PDF immediately regardless of interval.
+spot_immediate: true
+
+# Which parameters to include. Match on MDC name (OBX-3.2) or code (OBX-3.1),
+# case-insensitive. Empty list = everything.
+include: []
+#include:
+#  - MDC_ECG_HEART_RATE
+#  - MDC_PULS_OXIM_SAT_O2
+#  - 150021   # NIBP systolic
+#  - 150022   # NIBP diastolic
+#  - 150023   # NIBP mean
+#  - MDC_TEMP
+
+# Skip waveform OBX rows (type NA, e.g. C.O. curves).
+skip_waveforms: true
+
+# Also write PDFs for alarm events (ORU^R40).
+include_alarms: true
+
+# Messages without a patient ID (monitor measuring while no patient is
+# admitted, e.g. after a discharge). false = no PDF, only a WARN line in the log
+# (the raw message is still saved in raw_dir). true = write the PDF; {pid} in
+# the file name then becomes "device-<device id>".
+write_without_patient: false
+
+# Save every received raw HL7 message as .hl7 here. Recommended: after a
+# restart or crash the periodic messages of the last <interval> are read back
+# from this folder so the next report is complete. Also useful for debugging.
+# Empty = off (no replay after restart).
+raw_dir: "C:\\oru2pdf\\raw"
+
+# Delete raw files older than this many days (0 = keep forever).
+raw_keep_days: 7
+
+# Log file (console output is always on). Empty = console only.
+log_file: "C:\\oru2pdf\\oru2pdf.log"
+
+# Rotate the log file when it exceeds log_max_mb; keep log_keep old files
+# (oru2pdf.log.1 ... oru2pdf.log.5).
+log_max_mb: 20
+log_keep: 5
+
+# Debug: log full raw messages and every parsed observation.
+debug: false
+`
+
+// Duration accepts "5m", "90s" or a bare 0 in YAML.
+type Duration struct{ D time.Duration }
+
+func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
+	v := strings.TrimSpace(n.Value)
+	if v == "" || v == "0" {
+		d.D = 0
+		return nil
+	}
+	parsed, err := time.ParseDuration(v)
+	if err != nil {
+		return fmt.Errorf("duration %q: use e.g. 0, 30s, 5m, 1h", v)
+	}
+	d.D = parsed
+	return nil
+}
+
+func (d Duration) String() string { return d.D.String() }
+
+func LoadConfig(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	cfg := &Config{
+		Listen:        "0.0.0.0:3360",
+		Filename:      "{pid}_{name}_{date}_{time}_{kind}.pdf",
+		Language:      "en",
+		IdleClose:     Duration{2 * time.Minute},
+		SpotImmediate: true,
+		SkipWaveforms: true,
+		IncludeAlarms: true,
+		RawKeepDays:   7,
+		LogMaxMB:      20,
+		LogKeep:       5,
+	}
+	if err := yaml.Unmarshal(data, cfg); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if strings.TrimSpace(cfg.OutputDir) == "" {
+		return nil, fmt.Errorf("%s: output_dir is required", path)
+	}
+	cfg.Language = strings.ToLower(strings.TrimSpace(cfg.Language))
+	if _, ok := languages[cfg.Language]; !ok {
+		return nil, fmt.Errorf("%s: language %q is not supported (use en, fr or nl)", path, cfg.Language)
+	}
+	if cfg.Interval.D < 0 || cfg.IdleClose.D < 0 {
+		return nil, fmt.Errorf("%s: interval and idle_close must be >= 0", path)
+	}
+	if !strings.HasSuffix(strings.ToLower(cfg.Filename), ".pdf") {
+		cfg.Filename += ".pdf"
+	}
+	if cfg.FallbackDir != "" && filepath.Clean(cfg.FallbackDir) == filepath.Clean(cfg.OutputDir) {
+		return nil, fmt.Errorf("%s: fallback_dir must differ from output_dir", path)
+	}
+	return cfg, nil
+}

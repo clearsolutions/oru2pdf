@@ -1,0 +1,6 @@
+# build output
+/oru2pdf
+/oru2pdf.exe
+/oru2pdf-v*.zip
+/sample/
+.DS_Store
