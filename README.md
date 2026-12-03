@@ -76,6 +76,9 @@ A report is a snapshot (one row per parameter), not a list of every message.
 A patient who is closed and later sends data again starts with a new initial
 report. With `interval: 0` every message gets its own PDF.
 
+The patient ID is read from PID-3. When that is empty (patient admitted through
+the ADT query), the visit number in PV1-19 is used instead.
+
 Messages **without a patient ID** (monitor measuring while nobody is admitted)
 produce no PDF by default, only a `WARN` line in the log. Set
 `write_without_patient: true` to write them anyway; `{pid}` in the file name
@@ -176,7 +179,7 @@ messages from your own gateway the same way.
 | Symptom | Check |
 |---------|-------|
 | Nothing in the log when the monitor measures | Is the channel in the gateway Config tool pointing at the right IP and port, and was the gateway restarted? Is the port open in the firewall? |
-| `no patient ID, no PDF` | No patient is admitted on the monitor. Admit one, or set `write_without_patient: true`. |
+| `no patient ID, no PDF` | No patient is admitted on the monitor (PID-3 and PV1-19 both empty). Admit one, or set `write_without_patient: true`. |
 | `listen ...: bind: Only one usage of each socket address` | Another program (or a second oru2pdf) already uses the port. |
 | `write PDF in ...: ... using fallback_dir` | `output_dir` is not reachable or not writable for the service account. A service running as Local System cannot reach most network shares; run it under an account that can. |
 | Reports arrive later than expected | Periodic data is bundled per `interval`. Use a shorter interval or `0`. |

@@ -461,3 +461,26 @@ func TestLanguagesComplete(t *testing.T) {
 		}
 	}
 }
+
+func TestPatientIDFromVisitNumber(t *testing.T) {
+	raw := "MSH|^~\\&|EDAN|Gateway|||20261130134500||ORU^R01^ORU_R01|c1|P|2.5\r" +
+		"PID|||||Doe^John||19700101|M\r" +
+		"PV1|||UR1^^^dev1&10.0.0.1|||||||||||||||0|V123\r" +
+		"OBR|||||||20261130134500\r"
+	m, err := Parse([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := ExtractORU(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.PatientID != "V123" {
+		t.Fatalf("PatientID = %q, want V123 (from PV1-19)", o.PatientID)
+	}
+	// PID-3 wins when present.
+	m, _ = Parse([]byte(strings.Replace(raw, "PID|||||", "PID|||P9||", 1)))
+	if o, _ = ExtractORU(m); o.PatientID != "P9" {
+		t.Fatalf("PatientID = %q, want P9 (from PID-3)", o.PatientID)
+	}
+}

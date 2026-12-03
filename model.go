@@ -84,6 +84,11 @@ func ExtractORU(m *Message) (*ORU, error) {
 		fac := Comp(loc, 4)
 		o.DeviceID = Sub(fac, 1)
 		o.DeviceIP = Sub(fac, 2)
+		// Patients admitted through the ADT query arrive with an empty PID-3
+		// and their number in PV1-19 (visit number): use that as the ID.
+		if o.PatientID == "" {
+			o.PatientID = Comp(pv1.Field(19), 1)
+		}
 	}
 	if obr := m.Segment("OBR"); obr != nil {
 		o.OBRCode = strings.TrimSpace(Comp(obr.Field(4), 1))
