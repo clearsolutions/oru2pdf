@@ -33,11 +33,13 @@ type Store struct {
 	snaps    map[string]*snapshot
 	devPat   map[string]string    // device ID -> patient key of its last periodic message
 	reported map[string]time.Time // patient key -> time of its last report, persisted in raw_dir
-	writeMu  sync.Mutex           // serialises filename choice + PDF write + recovery moves
+	writeMu  sync.Mutex           // serialises filename choice + PDF write + recovery moves + sessions
+	sessions map[string]*session  // patient key -> open multi-page PDF (work_dir), guarded by writeMu
+	started  time.Time
 }
 
 func NewStore(cfg *Config, log *Logger) *Store {
-	s := &Store{cfg: cfg, log: log, snaps: map[string]*snapshot{}, devPat: map[string]string{}, reported: map[string]time.Time{}, include: map[string]bool{}}
+	s := &Store{cfg: cfg, log: log, snaps: map[string]*snapshot{}, devPat: map[string]string{}, reported: map[string]time.Time{}, include: map[string]bool{}, sessions: map[string]*session{}, started: time.Now()}
 	for _, k := range cfg.Include {
 		s.include[strings.ToUpper(strings.TrimSpace(k))] = true
 	}
@@ -116,7 +118,7 @@ func (s *Store) Handle(o *ORU) {
 		s.markReported(key, now)
 		s.mu.Unlock()
 		s.log.Info("first periodic data for %s, writing initial report; next report in %s", key, s.cfg.Interval)
-		s.write(first, T.Initial)
+		s.report(key, first, T.Initial)
 		return
 	}
 	n, p := sn.count, len(sn.params)
@@ -152,9 +154,13 @@ func (s *Store) switchDevice(device, key string) (prevKey string, prev *snapshot
 func (s *Store) closePrevious(device, key string) {
 	s.mu.Lock()
 	prevKey, sn := s.switchDevice(device, key)
+	_, moved := s.snaps[prevKey] // still reporting through another monitor
 	s.mu.Unlock()
 	if prevKey == "" {
 		return
+	}
+	if !moved {
+		defer s.closeSession(prevKey)
 	}
 	if sn == nil || !sn.dirty {
 		s.log.Info("device %s changed from %s to %s, no unreported data", device, prevKey, key)
@@ -164,7 +170,7 @@ func (s *Store) closePrevious(device, key string) {
 	s.mu.Lock()
 	s.markReported(prevKey, time.Now())
 	s.mu.Unlock()
-	s.write(sn.toORU(), T.Final+" - "+sn.subtitle())
+	s.report(prevKey, sn.toORU(), T.Final+" - "+sn.subtitle())
 }
 
 func (sn *snapshot) merge(o *ORU) {
@@ -222,7 +228,7 @@ func (sn *snapshot) reset() {
 func (s *Store) FlushDue(now time.Time) {
 	s.mu.Lock()
 	var out []*ORU
-	var subs []string
+	var subs, keys, closed []string
 	idle := s.cfg.IdleClose.D
 	for key, sn := range s.snaps {
 		if idle > 0 && now.Sub(sn.lastRx) >= idle {
@@ -232,11 +238,13 @@ func (s *Store) FlushDue(now time.Time) {
 				s.log.Info("no data for %s for %s, writing final report: %d message(s), %d parameter(s)", key, idle, sn.count, len(sn.params))
 				out = append(out, sn.toORU())
 				subs = append(subs, T.Final+" - "+sn.subtitle())
+				keys = append(keys, key)
 				s.markReported(key, now)
 			} else {
 				s.log.Info("no data for %s for %s, closing patient", key, idle)
 			}
 			delete(s.snaps, key)
+			closed = append(closed, key)
 			continue
 		}
 		if now.Before(sn.due) {
@@ -245,22 +253,29 @@ func (s *Store) FlushDue(now time.Time) {
 		if !sn.dirty {
 			s.log.Info("no new data for %s in the last %s, closing patient", key, s.cfg.Interval)
 			delete(s.snaps, key)
+			closed = append(closed, key)
 			continue
 		}
 		s.log.Info("report due for %s: %d message(s), %d parameter(s)", key, sn.count, len(sn.params))
 		out = append(out, sn.toORU())
 		subs = append(subs, sn.subtitle())
+		keys = append(keys, key)
 		sn.reset()
 		sn.due = now.Add(s.cfg.Interval.D)
 		s.markReported(key, now)
 	}
 	s.mu.Unlock()
 	for i := range out {
-		s.write(out[i], subs[i])
+		s.report(keys[i], out[i], subs[i])
 	}
+	for _, key := range closed {
+		s.closeSession(key)
+	}
+	s.closeIdleSessions(now)
 }
 
 // FlushAll writes a PDF for every patient with unreported data (shutdown).
+// With work_dir the sessions stay open on disk and resume at the next start.
 func (s *Store) FlushAll() {
 	s.mu.Lock()
 	pending := s.snaps
@@ -276,7 +291,7 @@ func (s *Store) FlushAll() {
 		s.mu.Lock()
 		s.markReported(key, time.Now())
 		s.mu.Unlock()
-		s.write(sn.toORU(), sn.subtitle())
+		s.report(key, sn.toORU(), sn.subtitle())
 	}
 	if n == 0 {
 		s.log.Debug("flush: nothing buffered")
@@ -386,12 +401,18 @@ func (s *Store) ReplayRaw(now time.Time) {
 	}
 }
 
-// RunRawCleanup deletes raw files older than raw_keep_days, hourly.
+// RunRawCleanup deletes raw files older than raw_keep_days and leftover
+// session folders older than work_keep_days, hourly.
 func (s *Store) RunRawCleanup(stop <-chan struct{}) {
-	if s.cfg.RawDir == "" || s.cfg.RawKeepDays <= 0 {
+	raw := s.cfg.RawDir != "" && s.cfg.RawKeepDays > 0
+	if !raw && (s.cfg.WorkDir == "" || s.cfg.WorkKeepDays <= 0) {
 		return
 	}
 	clean := func() {
+		s.cleanWork()
+		if !raw {
+			return
+		}
 		cutoff := time.Now().AddDate(0, 0, -s.cfg.RawKeepDays)
 		files, _ := filepath.Glob(filepath.Join(s.cfg.RawDir, "*.hl7"))
 		n := 0
@@ -426,31 +447,45 @@ func (s *Store) write(o *ORU, subtitle string) {
 	// periodic report) must not pick the same file name.
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	now := time.Now()
-	path, err := s.writeTo(s.cfg.OutputDir, o, subtitle, now)
-	if err == nil {
-		s.log.Info("PDF written: %s (%d observation(s))", filepath.Base(path), len(o.Obs))
-		return
-	}
-	if s.cfg.FallbackDir == "" {
-		s.log.Error("write PDF in %s: %v -- DATA LOST (set fallback_dir to avoid this)", s.cfg.OutputDir, err)
-		return
-	}
-	s.log.Warn("write PDF in %s: %v -- using fallback_dir", s.cfg.OutputDir, err)
-	path, err = s.writeTo(s.cfg.FallbackDir, o, subtitle, now)
-	if err != nil {
-		s.log.Error("write PDF in fallback_dir %s: %v -- DATA LOST", s.cfg.FallbackDir, err)
-		return
-	}
-	s.log.Info("PDF written to fallback: %s (%d observation(s)), will be moved to %s", filepath.Base(path), len(o.Obs), s.cfg.OutputDir)
+	s.writeLocked(o, subtitle)
 }
 
-func (s *Store) writeTo(dir string, o *ORU, subtitle string, now time.Time) (string, error) {
+func (s *Store) writeLocked(o *ORU, subtitle string) {
+	now := time.Now()
+	if !s.deliver(o, []pdfPage{{O: o, Subtitle: subtitle, T: now}}, now) {
+		s.log.Error("report %s (%s) -- DATA LOST", o.ControlID, o.Kind)
+	}
+}
+
+// deliver writes pages as one PDF to output_dir, or to fallback_dir when
+// output_dir is not reachable; o and t fill the file name. Caller must hold
+// s.writeMu. Returns false when the PDF could not be written anywhere.
+func (s *Store) deliver(o *ORU, pages []pdfPage, t time.Time) bool {
+	path, err := s.writeTo(s.cfg.OutputDir, o, pages, t)
+	if err == nil {
+		s.log.Info("PDF written: %s (%d page(s))", filepath.Base(path), len(pages))
+		return true
+	}
+	if s.cfg.FallbackDir == "" {
+		s.log.Error("write PDF in %s: %v (set fallback_dir to avoid this)", s.cfg.OutputDir, err)
+		return false
+	}
+	s.log.Warn("write PDF in %s: %v -- using fallback_dir", s.cfg.OutputDir, err)
+	path, err = s.writeTo(s.cfg.FallbackDir, o, pages, t)
+	if err != nil {
+		s.log.Error("write PDF in fallback_dir %s: %v", s.cfg.FallbackDir, err)
+		return false
+	}
+	s.log.Info("PDF written to fallback: %s (%d page(s)), will be moved to %s", filepath.Base(path), len(pages), s.cfg.OutputDir)
+	return true
+}
+
+func (s *Store) writeTo(dir string, o *ORU, pages []pdfPage, now time.Time) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
 	path := BuildFilename(dir, s.cfg.Filename, o, o.Kind, now)
-	if err := WritePDF(path, o, subtitle, now); err != nil {
+	if err := WritePDFPages(path, pages); err != nil {
 		os.Remove(path) // no half-written PDFs
 		return "", err
 	}

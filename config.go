@@ -27,6 +27,8 @@ type Config struct {
 	WriteWithoutPatient bool   `yaml:"write_without_patient"`
 	RawDir              string `yaml:"raw_dir"`
 	RawKeepDays         int    `yaml:"raw_keep_days"`
+	WorkDir             string `yaml:"work_dir"`
+	WorkKeepDays        int    `yaml:"work_keep_days"`
 	LogFile             string `yaml:"log_file"`
 	LogMaxMB            int    `yaml:"log_max_mb"`
 	LogKeep             int    `yaml:"log_keep"`
@@ -71,8 +73,21 @@ interval: 15m
 # the gateway's periodic send interval (60 s by default). 0 = off.
 idle_close: 2m
 
+# One PDF per patient instead of one per interval: with work_dir set, every
+# periodic report becomes a page of a single PDF that is kept in this folder
+# while the patient is on the monitor (current.pdf in the patient's subfolder
+# is always up to date). When the patient is closed (idle_close, or another
+# patient on the monitor) the PDF is moved to output_dir; {date} and {time} in
+# its name are the start of the monitoring. Survives a restart of the service.
+# Use a local folder. Empty = off (a separate PDF per interval).
+work_dir: "C:\\oru2pdf\\work"
+
+# Delete leftover folders in work_dir older than this many days (0 = never).
+# Normally there are none: a closed patient removes its own folder.
+work_keep_days: 7
+
 # Spot measurements (NIBP, quick temp, score, ...) and alarms get their own
-# PDF immediately regardless of interval.
+# PDF immediately regardless of interval, also with work_dir set.
 spot_immediate: true
 
 # Which parameters to include. Match on MDC name (OBX-3.2) or code (OBX-3.1),
@@ -152,6 +167,7 @@ func LoadConfig(path string) (*Config, error) {
 		SkipWaveforms: true,
 		IncludeAlarms: true,
 		RawKeepDays:   7,
+		WorkKeepDays:  7,
 		LogMaxMB:      20,
 		LogKeep:       5,
 	}
@@ -173,6 +189,13 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	if cfg.FallbackDir != "" && filepath.Clean(cfg.FallbackDir) == filepath.Clean(cfg.OutputDir) {
 		return nil, fmt.Errorf("%s: fallback_dir must differ from output_dir", path)
+	}
+	if cfg.WorkDir != "" {
+		for _, d := range []string{cfg.OutputDir, cfg.FallbackDir, cfg.RawDir} {
+			if d != "" && filepath.Clean(d) == filepath.Clean(cfg.WorkDir) {
+				return nil, fmt.Errorf("%s: work_dir must be a folder of its own", path)
+			}
+		}
 	}
 	return cfg, nil
 }

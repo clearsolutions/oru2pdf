@@ -76,6 +76,26 @@ A report is a snapshot (one row per parameter), not a list of every message.
 A patient who is closed and later sends data again starts with a new initial
 report. With `interval: 0` every message gets its own PDF.
 
+### One PDF per patient (`work_dir`)
+
+Set `work_dir` to get **one PDF per patient** instead of one per interval.
+Every periodic report in the table above then becomes a page of the same PDF:
+
+- While the patient is on the monitor the PDF lives in a subfolder of
+  `work_dir` as `current.pdf`, rebuilt with every new page. Nothing appears in
+  `output_dir` yet.
+- When the patient is closed (no data for `idle_close`, or the monitor reports
+  another patient or none) the PDF is written to `output_dir` and the
+  subfolder is removed. `{date}` and `{time}` in the file name are the
+  **start** of the monitoring.
+- Stopping the service does not close the PDF: after a start the same PDF
+  continues, as long as data arrives again within `idle_close`.
+- Single measurements and alarms still get a PDF of their own, at once.
+
+Every page is saved to disk (`pages.jsonl`) before the PDF is rebuilt, so a
+crash or power loss costs at most the page that was being written. A patient
+monitored for 48 hours at `interval: 15m` gives about 190 pages.
+
 The patient ID is read from PID-3. When that is empty (patient admitted through
 the ADT query), the visit number in PV1-19 is used instead.
 
@@ -105,6 +125,8 @@ template. Restart oru2pdf after a change.
 | `write_without_patient` | `false`                                   | write PDFs for messages without a patient ID |
 | `raw_dir`               | empty                                     | keep every received message as `.hl7`; needed to recover after a restart |
 | `raw_keep_days`         | `7`                                       | delete raw files older than this; `0` = keep forever |
+| `work_dir`              | empty = one PDF per interval              | local folder for the running PDF per patient, see [above](#one-pdf-per-patient-work_dir) |
+| `work_keep_days`        | `7`                                       | delete leftover folders in `work_dir` older than this; `0` = never |
 | `log_file`              | empty = console only                      | log file |
 | `log_max_mb`, `log_keep`| `20`, `5`                                 | log rotation |
 | `debug`                 | `false`                                   | log full raw messages and every observation |
@@ -131,9 +153,12 @@ In a console **as Administrator**:
 The service is called `oru2pdf`, starts with Windows and is restarted 10
 seconds after a crash. Other commands:
 
-    oru2pdf.exe stop
-    oru2pdf.exe start
-    oru2pdf.exe uninstall
+    C:\oru2pdf\oru2pdf.exe stop
+    C:\oru2pdf\oru2pdf.exe start
+    C:\oru2pdf\oru2pdf.exe uninstall
+
+Use the full path (PowerShell does not run a program from the current folder
+by name alone) and a console **as Administrator**.
 
 - After changing `config.yaml`: `stop`, then `start`.
 - To upgrade: `stop`, replace `oru2pdf.exe`, `start`. Keep your own
@@ -159,6 +184,10 @@ tell what went wrong and what happened to the data. The log file is rotated at
   written there and moved to `output_dir` automatically once it is back
   (checked every minute). Without `fallback_dir` the PDF is lost and an
   `ERROR` is logged.
+- **`work_dir`:** open PDFs survive a restart. If a PDF can be written to
+  neither `output_dir` nor `fallback_dir`, its folder stays in `work_dir` and
+  is delivered at the next start. Files in `fallback_dir` are never deleted
+  automatically.
 - **Many monitors:** every connection is handled on its own; a bad message
   only closes that connection. Patients are kept apart by patient ID, else by
   department + bed, else by device ID.

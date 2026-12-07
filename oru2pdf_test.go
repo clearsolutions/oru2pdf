@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -482,5 +483,208 @@ func TestPatientIDFromVisitNumber(t *testing.T) {
 	m, _ = Parse([]byte(strings.Replace(raw, "PID|||||", "PID|||P9||", 1)))
 	if o, _ = ExtractORU(m); o.PatientID != "P9" {
 		t.Fatalf("PatientID = %q, want P9 (from PID-3)", o.PatientID)
+	}
+}
+
+func periodicORU(t *testing.T) *ORU {
+	t.Helper()
+	m, err := Parse(load(t, "periodic.hl7"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := ExtractORU(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+var pageObj = regexp.MustCompile(`/Type /Page\b`)
+
+func pdfPages(t *testing.T, path string) int {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(pageObj.FindAll(b, -1))
+}
+
+func sessionCfg(t *testing.T) *Config {
+	base := t.TempDir()
+	return &Config{Interval: Duration{15 * time.Minute}, IdleClose: Duration{7 * time.Minute}, SkipWaveforms: true,
+		OutputDir: filepath.Join(base, "out"), WorkDir: filepath.Join(base, "work"), Filename: "{pid}_{kind}.pdf"}
+}
+
+// With work_dir every periodic report is a page of one PDF that only reaches
+// output_dir when the patient is closed.
+func TestSessionOnePDF(t *testing.T) {
+	cfg := sessionCfg(t)
+	log, _ := NewLogger("", 0, 0, false)
+	s := NewStore(cfg, log)
+	s.Handle(periodicORU(t)) // page 1 (initial)
+	s.Handle(periodicORU(t))
+	s.FlushDue(time.Now().Add(16 * time.Minute)) // idle: page 2 (final), then closed
+	out, _ := filepath.Glob(filepath.Join(cfg.OutputDir, "*.pdf"))
+	if len(out) != 1 {
+		t.Fatalf("want 1 PDF in output_dir after close, got %v", out)
+	}
+	if n := pdfPages(t, out[0]); n != 2 {
+		t.Errorf("want 2 pages, got %d", n)
+	}
+	if left, _ := os.ReadDir(cfg.WorkDir); len(left) != 0 {
+		t.Errorf("work_dir not emptied: %v", left)
+	}
+}
+
+// Nothing reaches output_dir while the patient is still on the monitor, and
+// current.pdf in work_dir grows by one page per interval.
+func TestSessionGrowsInWorkDir(t *testing.T) {
+	cfg := sessionCfg(t)
+	cfg.IdleClose = Duration{0}
+	log, _ := NewLogger("", 0, 0, false)
+	s := NewStore(cfg, log)
+	now := time.Now()
+	s.Handle(periodicORU(t))
+	for i := 1; i <= 3; i++ {
+		s.Handle(periodicORU(t))
+		s.FlushDue(now.Add(time.Duration(i) * 16 * time.Minute))
+	}
+	if out, _ := filepath.Glob(filepath.Join(cfg.OutputDir, "*.pdf")); len(out) != 0 {
+		t.Fatalf("PDF delivered while patient is still monitored: %v", out)
+	}
+	cur, _ := filepath.Glob(filepath.Join(cfg.WorkDir, "*", currentFile))
+	if len(cur) != 1 {
+		t.Fatalf("want 1 current.pdf, got %v", cur)
+	}
+	if n := pdfPages(t, cur[0]); n != 4 {
+		t.Errorf("want 4 pages, got %d", n)
+	}
+}
+
+// A restart (also a crash that left a torn line) continues the same PDF.
+func TestSessionSurvivesRestart(t *testing.T) {
+	cfg := sessionCfg(t)
+	log, _ := NewLogger("", 0, 0, false)
+	s := NewStore(cfg, log)
+	s.Handle(periodicORU(t))
+	s.Handle(periodicORU(t))
+	s.FlushAll() // service stop: page 2, session stays open
+	if out, _ := filepath.Glob(filepath.Join(cfg.OutputDir, "*.pdf")); len(out) != 0 {
+		t.Fatalf("PDF delivered at shutdown: %v", out)
+	}
+	pages, _ := filepath.Glob(filepath.Join(cfg.WorkDir, "*", pagesFile))
+	f, _ := os.OpenFile(pages[0], os.O_APPEND|os.O_WRONLY, 0o644)
+	f.WriteString(`{"Key":"pid:M22","T":"2026-`) // torn write
+	f.Close()
+
+	s = NewStore(cfg, log)
+	s.LoadSessions()
+	s.FlushDue(time.Now().Add(time.Minute)) // within idle_close: stays open
+	if out, _ := filepath.Glob(filepath.Join(cfg.OutputDir, "*.pdf")); len(out) != 0 {
+		t.Fatalf("resumed session closed too early: %v", out)
+	}
+	s.Handle(periodicORU(t)) // page 3
+	s.FlushDue(time.Now().Add(8 * time.Minute))
+	out, _ := filepath.Glob(filepath.Join(cfg.OutputDir, "*.pdf"))
+	if len(out) != 1 {
+		t.Fatalf("want 1 PDF, got %v", out)
+	}
+	if n := pdfPages(t, out[0]); n != 3 {
+		t.Errorf("want 3 pages, got %d", n)
+	}
+}
+
+// A patient who is gone after the restart still gets the PDF.
+func TestSessionClosedAfterRestartWithoutData(t *testing.T) {
+	cfg := sessionCfg(t)
+	log, _ := NewLogger("", 0, 0, false)
+	s := NewStore(cfg, log)
+	s.Handle(periodicORU(t))
+	s = NewStore(cfg, log)
+	s.LoadSessions()
+	s.FlushDue(time.Now().Add(8 * time.Minute))
+	if out, _ := filepath.Glob(filepath.Join(cfg.OutputDir, "*.pdf")); len(out) != 1 {
+		t.Fatalf("want 1 PDF, got %v", out)
+	}
+}
+
+// output_dir down at close: the PDF goes to fallback_dir, nothing is lost.
+func TestSessionFallback(t *testing.T) {
+	cfg := sessionCfg(t)
+	os.WriteFile(cfg.OutputDir, []byte("blocker"), 0o644)
+	cfg.FallbackDir = filepath.Join(filepath.Dir(cfg.OutputDir), "fb")
+	log, _ := NewLogger("", 0, 0, false)
+	s := NewStore(cfg, log)
+	s.Handle(periodicORU(t))
+	s.FlushDue(time.Now().Add(8 * time.Minute))
+	if fb, _ := filepath.Glob(filepath.Join(cfg.FallbackDir, "*.pdf")); len(fb) != 1 {
+		t.Fatalf("want 1 PDF in fallback_dir, got %v", fb)
+	}
+	// No fallback either: the session folder is kept.
+	cfg.FallbackDir = ""
+	s.Handle(periodicORU(t))
+	s.FlushDue(time.Now().Add(8 * time.Minute))
+	if left, _ := filepath.Glob(filepath.Join(cfg.WorkDir, "*", pagesFile)); len(left) != 1 {
+		t.Fatalf("undeliverable session not kept: %v", left)
+	}
+}
+
+// Spot measurements keep their own PDF with work_dir set.
+func TestSessionSpotSeparate(t *testing.T) {
+	cfg := sessionCfg(t)
+	cfg.SpotImmediate = true
+	log, _ := NewLogger("", 0, 0, false)
+	s := NewStore(cfg, log)
+	s.Handle(periodicORU(t))
+	m, _ := Parse(load(t, "nibp.hl7"))
+	o, _ := ExtractORU(m)
+	s.Handle(o)
+	out, _ := filepath.Glob(filepath.Join(cfg.OutputDir, "*.pdf"))
+	if len(out) != 1 || !strings.Contains(out[0], "aperiodic") {
+		t.Fatalf("want only the spot PDF in output_dir, got %v", out)
+	}
+}
+
+func TestWorkCleanup(t *testing.T) {
+	cfg := sessionCfg(t)
+	cfg.WorkKeepDays = 7
+	log, _ := NewLogger("", 0, 0, false)
+	s := NewStore(cfg, log)
+	s.Handle(periodicORU(t)) // open session: must stay
+	old := filepath.Join(cfg.WorkDir, "leftover")
+	os.MkdirAll(old, 0o755)
+	past := time.Now().AddDate(0, 0, -8)
+	os.Chtimes(old, past, past)
+	open, _ := filepath.Glob(filepath.Join(cfg.WorkDir, "pid*"))
+	os.Chtimes(open[0], past, past)
+	s.cleanWork()
+	if _, err := os.Stat(old); err == nil {
+		t.Error("old leftover folder not removed")
+	}
+	if _, err := os.Stat(open[0]); err != nil {
+		t.Error("open session removed")
+	}
+}
+
+// 48 h at one page per 15 min is 193 pages; 500 must still be quick.
+func TestManyPages(t *testing.T) {
+	o := periodicORU(t)
+	pages := make([]pdfPage, 500)
+	for i := range pages {
+		pages[i] = pdfPage{O: o, Subtitle: "x", T: time.Now()}
+	}
+	path := filepath.Join(t.TempDir(), "big.pdf")
+	start := time.Now()
+	if err := WritePDFPages(path, pages); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := os.Stat(path)
+	t.Logf("500 pages: %s, %d KB", time.Since(start).Round(time.Millisecond), st.Size()/1024)
+	if n := pdfPages(t, path); n != 500 {
+		t.Errorf("want 500 pages, got %d", n)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Errorf("too slow")
 	}
 }

@@ -8,9 +8,21 @@ import (
 	"github.com/go-pdf/fpdf"
 )
 
-// WritePDF renders one ORU (a spot message, or a periodic snapshot) to path.
-// subtitle, when set, is printed under the header.
+// pdfPage is one report: a spot message or a periodic snapshot. Subtitle, when
+// set, is printed under the header; T is when the report was made.
+type pdfPage struct {
+	O        *ORU
+	Subtitle string
+	T        time.Time
+}
+
+// WritePDF renders one ORU to path.
 func WritePDF(path string, first *ORU, subtitle string, now time.Time) error {
+	return WritePDFPages(path, []pdfPage{{O: first, Subtitle: subtitle, T: now}})
+}
+
+// WritePDFPages renders every report on a page of its own, in order.
+func WritePDFPages(path string, pages []pdfPage) error {
 	pdf := fpdf.New("P", "mm", "A4", "")
 	tr := pdf.UnicodeTranslatorFromDescriptor("")
 	pdf.SetMargins(12, 12, 12)
@@ -20,6 +32,13 @@ func WritePDF(path string, first *ORU, subtitle string, now time.Time) error {
 		pdf.SetFont("Helvetica", "", 8)
 		pdf.CellFormat(0, 5, fmt.Sprintf("Page %d", pdf.PageNo()), "", 0, "C", false, 0, "")
 	})
+	for _, pg := range pages {
+		pdfReport(pdf, tr, pg.O, pg.Subtitle, pg.T)
+	}
+	return pdf.OutputFileAndClose(path)
+}
+
+func pdfReport(pdf *fpdf.Fpdf, tr func(string) string, first *ORU, subtitle string, now time.Time) {
 	pdf.AddPage()
 
 	pdf.SetFont("Helvetica", "B", 15)
@@ -88,7 +107,6 @@ func WritePDF(path string, first *ORU, subtitle string, now time.Time) error {
 		}
 		pdf.Ln(4)
 	}
-	return pdf.OutputFileAndClose(path)
 }
 
 // displayName turns MDC_PRESS_BLD_NONINV_SYS into "PRESS BLD NONINV SYS (150021)".

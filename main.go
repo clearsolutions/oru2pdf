@@ -17,7 +17,7 @@ import (
 )
 
 // version is shown at startup and matches the delivered zip name (oru2pdf-vN.zip).
-const version = "v10"
+const version = "v11"
 
 const usage = `oru2pdf %s
 
@@ -124,7 +124,16 @@ func serve(cfgPath string, stop <-chan struct{}) error {
 		log.Info("raw messages saved to %s (kept %d days)", cfg.RawDir, cfg.RawKeepDays)
 	}
 
+	if cfg.WorkDir != "" {
+		if err := os.MkdirAll(cfg.WorkDir, 0o755); err != nil {
+			log.Error("work_dir %s: %v", cfg.WorkDir, err)
+			return err
+		}
+		log.Info("periodic reports are collected per patient in %s (leftovers removed after %d days)", cfg.WorkDir, cfg.WorkKeepDays)
+	}
+
 	store := NewStore(cfg, log)
+	store.LoadSessions()
 	store.ReplayRaw(time.Now())
 	go store.RunFlusher(stop)
 	go store.RunRecovery(stop)
