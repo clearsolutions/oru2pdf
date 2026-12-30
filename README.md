@@ -68,8 +68,8 @@ Periodic data, with `interval: 15m`:
 |----------------------------------------------------------|------------------------------------------|
 | first periodic message of a patient                      | **Initial report**, at once              |
 | every `interval` while data keeps arriving               | report with the **latest value of every parameter** in that window |
-| no periodic data for `idle_close` (monitor off, discharge, connection lost) | **Final report** with what was not reported yet, at once |
-| the monitor starts reporting another patient, or none    | **Final report** for the previous patient, at once |
+| no data for `idle_close` (monitor off, connection lost)  | **Final report** with what was not reported yet, at once |
+| the patient is discharged on the monitor (`ADT^A03`), or the monitor starts reporting another patient, or none | **Final report** for the previous patient, at once |
 | the service is stopped                                   | report for everything not reported yet   |
 
 A report is a snapshot (one row per parameter), not a list of every message.
@@ -90,7 +90,14 @@ Every periodic report in the table above then becomes a page of the same PDF:
   **start** of the monitoring.
 - Stopping the service does not close the PDF: after a start the same PDF
   continues, as long as data arrives again within `idle_close`.
-- Single measurements and alarms still get a PDF of their own, at once.
+- Single measurements and alarms still get a PDF of their own, at once. Set
+  `spot_in_report: true` to add them as pages to the patient's PDF instead,
+  as long as that PDF is running; a monitor that measures NIBP every 10
+  minutes otherwise gives six extra files an hour. A measurement taken before
+  the first periodic data still gets its own PDF.
+- Give `idle_close` a margin of a few send intervals (for example `30m`): a
+  single missed message then does not split the PDF, and a discharge on the
+  monitor still closes it at once.
 
 Every page is saved to disk (`pages.jsonl`) before the PDF is rebuilt, so a
 crash or power loss costs at most the page that was being written. A patient
@@ -114,6 +121,11 @@ produce no PDF by default, only a `WARN` line in the log. Set
 `write_without_patient: true` to write them anyway; `{pid}` in the file name
 then becomes `device-<device id>`.
 
+Patients **without a name** (number typed or scanned on the monitor but not
+found in the hospital system) get a PDF with `unknown` as `{name}`. Set
+`write_without_name: false` to write no PDF for them, so every report carries
+both a number and a name.
+
 ## Configuration
 
 All settings are in `config.yaml`. `oru2pdf.exe -example-config` prints a fresh
@@ -128,12 +140,14 @@ template. Restart oru2pdf after a change.
 | `patient_id_length`, `visit_id_length` | `0`, `0` = no check        | expected length of the two numbers; used to correct a number scanned into the wrong field, see [above](#patient-id-and-visit-number) |
 | `language`              | `en`                                      | report text: `en`, `fr` or `nl` |
 | `interval`              | `0`                                       | how often periodic data is reported (`15m`, `1h`, `0` = every message) |
-| `idle_close`            | `2m`                                      | no data for this long closes the patient with a final report; `0` = off. Must be longer than the gateway's send interval |
+| `idle_close`            | `2m`                                      | no data for this long closes the patient with a final report; `0` = off. Must be longer than the gateway's send interval, preferably a few times |
 | `spot_immediate`        | `true`                                    | single measurements and alarms get their own PDF at once |
+| `spot_in_report`        | `false`                                   | with `work_dir`: single measurements and alarms become pages of the patient's running PDF |
 | `include`               | empty = everything                        | only these parameters (MDC name or code) |
 | `skip_waveforms`        | `true`                                    | leave waveform rows out |
 | `include_alarms`        | `true`                                    | write PDFs for alarm events |
 | `write_without_patient` | `false`                                   | write PDFs for messages without a patient ID and visit number |
+| `write_without_name`    | `true`                                    | write PDFs for patients without a name |
 | `raw_dir`               | empty                                     | keep every received message as `.hl7`; needed to recover after a restart |
 | `raw_keep_days`         | `7`                                       | delete raw files older than this; `0` = keep forever |
 | `work_dir`              | empty = one PDF per interval              | local folder for the running PDF per patient, see [above](#one-pdf-per-patient-work_dir) |

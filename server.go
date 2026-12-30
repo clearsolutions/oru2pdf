@@ -87,6 +87,10 @@ func (s *Server) handle(conn net.Conn) {
 				ob.SetID, ob.Code, ob.Name, short(ob.Value, 12), ob.Unit, ob.Range, ob.Flag, ob.Status, ob.Time)
 		}
 
+		if oru.MsgType == "ADT^A03" {
+			s.store.Discharge(oru)
+			continue
+		}
 		if !strings.HasPrefix(oru.MsgType, "ORU^") {
 			s.log.Info("[%s] ignored %s (not an ORU)", remote, oru.MsgType)
 			continue

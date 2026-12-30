@@ -40,11 +40,14 @@ language: en
 #          every parameter received in that window
 interval: 15m
 
-# Close a patient when no periodic data arrived for this long (discharge,
-# monitor disconnected, connection lost): the final report with the data
+# Close a patient when no data arrived for this long (monitor disconnected,
+# connection lost): the final report with the data
 # received so far is written at once instead of at the end of the interval.
 # New data after that starts again with an initial report. Must be longer than
-# the gateway's periodic send interval (60 s by default). 0 = off.
+# the gateway's periodic send interval (60 s by default); with a margin of a
+# few intervals one missed message does not split the report. A discharge on
+# the monitor (ADT^A03) closes the patient at once, whatever this value.
+# 0 = off.
 idle_close: 2m
 
 # One PDF per patient instead of one per interval: with work_dir set, every
@@ -63,6 +66,12 @@ work_keep_days: 7
 # Spot measurements (NIBP, quick temp, score, ...) and alarms get their own
 # PDF immediately regardless of interval, also with work_dir set.
 spot_immediate: true
+
+# With work_dir: add spot measurements and alarms of a patient who has a
+# running report as pages to that report instead of writing a PDF for each
+# (a monitor measuring NIBP every 10 minutes otherwise gives 6 files an hour).
+# A measurement taken before the first periodic data still gets its own PDF.
+spot_in_report: false
 
 # Which parameters to include. Match on MDC name (OBX-3.2) or code (OBX-3.1),
 # case-insensitive. Empty list = everything.
@@ -86,6 +95,12 @@ include_alarms: true
 # (the raw message is still saved in raw_dir). true = write the PDF; {pid} in
 # the file name then becomes "device-<device id>".
 write_without_patient: false
+
+# Patients without a name (number typed or scanned on the monitor, but not
+# found in the hospital system). true = write the PDF, {name} in the file name
+# becomes "unknown". false = no PDF, only a WARN line in the log, so a report
+# always carries both a number and a name.
+write_without_name: true
 
 # Save every received raw HL7 message as .hl7 here. Recommended: after a
 # restart or crash the periodic messages of the last <interval> are read back

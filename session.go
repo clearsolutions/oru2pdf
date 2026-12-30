@@ -53,6 +53,33 @@ func (s *Store) report(key string, o *ORU, subtitle string) {
 		// Data resumed after a restart: not the first page of this PDF.
 		subtitle = fmt.Sprintf(T.Current, fmtTS(o.OBRTime), fmtTS(o.OBRTime))
 	}
+	s.addPageLocked(key, sess, o, subtitle, now)
+}
+
+// addToSession adds a spot message as a page to the patient's running report.
+// Returns false when the patient has none, so the caller writes a PDF.
+func (s *Store) addToSession(key string, o *ORU) bool {
+	s.writeMu.Lock()
+	sess := s.sessions[key]
+	if sess != nil {
+		s.addPageLocked(key, sess, o, "", time.Now())
+	}
+	s.writeMu.Unlock()
+	if sess == nil {
+		return false
+	}
+	// The patient is still there: do not close on idle_close.
+	s.mu.Lock()
+	if sn := s.snaps[key]; sn != nil {
+		sn.lastRx = time.Now()
+	}
+	s.mu.Unlock()
+	return true
+}
+
+// addPageLocked saves one page in sess and rebuilds current.pdf. Caller must
+// hold s.writeMu.
+func (s *Store) addPageLocked(key string, sess *session, o *ORU, subtitle string, now time.Time) {
 	if err := appendPage(sess.dir, pageRecord{Key: key, T: now, Subtitle: subtitle, O: o}); err != nil {
 		s.log.Error("save page for %s in %s: %v -- writing it as a separate PDF instead", key, sess.dir, err)
 		s.writeLocked(o, subtitle)
@@ -71,7 +98,7 @@ func (s *Store) report(key string, o *ORU, subtitle string) {
 	if err != nil {
 		s.log.Warn("update %s for %s: %v (page is saved, PDF is rebuilt with the next page)", currentFile, key, err)
 	}
-	s.log.Info("page %d added for %s (%d observation(s))", len(sess.pages), key, len(o.Obs))
+	s.log.Info("page %d added for %s (%s, %d observation(s))", len(sess.pages), key, o.Kind, len(o.Obs))
 }
 
 // appendPage adds one line to pages.jsonl and forces it to disk.
@@ -110,8 +137,11 @@ func (s *Store) closeSessionLocked(key string) {
 		return
 	}
 	delete(s.sessions, key)
-	// The last page has the most complete patient data for the file name.
-	o := sess.pages[len(sess.pages)-1].O
+	// The last page has the most complete patient data for the file name; the
+	// file is the periodic report, also when its last page is a spot message.
+	last := *sess.pages[len(sess.pages)-1].O
+	last.Kind = "periodic"
+	o := &last
 	if !s.deliver(o, sess.pages, sess.start) {
 		s.log.Error("session of %s (%d page(s)) could not be delivered, kept in %s; it is retried at the next start", key, len(sess.pages), sess.dir)
 		return

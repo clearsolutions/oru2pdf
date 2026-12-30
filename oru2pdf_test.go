@@ -759,3 +759,151 @@ func TestManyPages(t *testing.T) {
 		t.Errorf("too slow")
 	}
 }
+
+func spotORU(t *testing.T) *ORU {
+	t.Helper()
+	m, err := Parse(load(t, "nibp.hl7"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := ExtractORU(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+// spot_in_report: a spot measurement of a patient with a running report is a
+// page of that report; before the first periodic data it is a PDF of its own.
+func TestSessionSpotInReport(t *testing.T) {
+	cfg := sessionCfg(t)
+	cfg.SpotImmediate, cfg.SpotInReport, cfg.WriteWithoutName = true, true, true
+	log, _ := NewLogger("", 0, 0, false)
+	s := NewStore(cfg, log)
+	pdfs := func() []string {
+		out, _ := filepath.Glob(filepath.Join(cfg.OutputDir, "*.pdf"))
+		return out
+	}
+	s.Handle(spotORU(t)) // no report running yet
+	if out := pdfs(); len(out) != 1 || !strings.Contains(out[0], "aperiodic") {
+		t.Fatalf("spot before the report: want its own PDF, got %v", out)
+	}
+	s.Handle(periodicORU(t))
+	s.Handle(spotORU(t))
+	s.Handle(spotORU(t))
+	if out := pdfs(); len(out) != 1 {
+		t.Fatalf("spot during the report must not give a PDF, got %v", out)
+	}
+	key := patientKey(periodicORU(t))
+	// The spot counts as a sign of life for idle_close.
+	s.mu.Lock()
+	s.snaps[key].lastRx = time.Now().Add(-time.Hour)
+	s.mu.Unlock()
+	s.Handle(spotORU(t))
+	s.FlushDue(time.Now())
+	if out := pdfs(); len(out) != 1 {
+		t.Fatalf("report closed although a spot just arrived: %v", out)
+	}
+	s.closeSession(key)
+	out := pdfs()
+	if len(out) != 2 {
+		t.Fatalf("want spot PDF + report, got %v", out)
+	}
+	for _, f := range out {
+		if strings.Contains(f, "aperiodic") {
+			continue
+		}
+		// File is named periodic although its last page is a spot message.
+		if !strings.HasSuffix(f, "_periodic.pdf") || pdfPages(t, f) != 4 {
+			t.Errorf("report %s has %d page(s), want _periodic.pdf with 4", filepath.Base(f), pdfPages(t, f))
+		}
+	}
+}
+
+// ADT^A03 from the monitor closes the patient at once.
+func TestDischarge(t *testing.T) {
+	cfg := sessionCfg(t)
+	cfg.WriteWithoutName = true
+	log, _ := NewLogger("", 0, 0, false)
+	s := NewStore(cfg, log)
+	pdfs := func() []string {
+		out, _ := filepath.Glob(filepath.Join(cfg.OutputDir, "*.pdf"))
+		return out
+	}
+	o := periodicORU(t)
+	s.Handle(o)
+	more := periodicORU(t)
+	s.Handle(more) // buffered, not reported yet
+
+	adt := *o
+	adt.MsgType, adt.Kind, adt.Obs = "ADT^A03", "other", nil
+	other := adt
+	other.DeviceID = "another-monitor"
+	s.Discharge(&other)
+	if len(pdfs()) != 0 {
+		t.Fatal("discharge on another monitor closed the patient")
+	}
+	nobody := adt
+	nobody.PatientID, nobody.VisitID = "", ""
+	s.Discharge(&nobody)
+	if len(pdfs()) != 0 {
+		t.Fatal("discharge without patient closed the patient")
+	}
+	s.Discharge(&adt)
+	out := pdfs()
+	if len(out) != 1 || pdfPages(t, out[0]) != 2 {
+		t.Fatalf("want one PDF with initial + final page, got %v", out)
+	}
+	s.mu.Lock()
+	left := len(s.snaps)
+	s.mu.Unlock()
+	if left != 0 || len(s.sessions) != 0 {
+		t.Errorf("snaps = %d, sessions = %d, want 0", left, len(s.sessions))
+	}
+	// Same patient again: a new report.
+	s.Handle(periodicORU(t))
+	if len(s.sessions) != 1 {
+		t.Errorf("no new session after readmission")
+	}
+}
+
+func TestWriteWithoutName(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		cfg := &Config{SpotImmediate: true, SkipWaveforms: true, OutputDir: t.TempDir(), Filename: "{pid}_{kind}.pdf", WriteWithoutName: on}
+		log, _ := NewLogger("", 0, 0, false)
+		s := NewStore(cfg, log)
+		o := spotORU(t)
+		o.LastName, o.FirstName = "", ""
+		s.Handle(o)
+		out, _ := filepath.Glob(filepath.Join(cfg.OutputDir, "*.pdf"))
+		if on != (len(out) == 1) {
+			t.Errorf("write_without_name=%v: %d PDF(s)", on, len(out))
+		}
+		// With a name it is always written.
+		s.Handle(spotORU(t))
+		out2, _ := filepath.Glob(filepath.Join(cfg.OutputDir, "*.pdf"))
+		if len(out2) != len(out)+1 {
+			t.Errorf("write_without_name=%v: named patient not written", on)
+		}
+	}
+}
+
+// With idle_close set, an interval without data does not close the patient:
+// only idle_close does.
+func TestIdleCloseLongerThanInterval(t *testing.T) {
+	cfg := sessionCfg(t)
+	cfg.WriteWithoutName = true
+	cfg.IdleClose = Duration{time.Hour}
+	log, _ := NewLogger("", 0, 0, false)
+	s := NewStore(cfg, log)
+	s.Handle(periodicORU(t))
+	s.FlushDue(time.Now().Add(20 * time.Minute)) // one interval later, no new data
+	if len(s.sessions) != 1 {
+		t.Fatal("patient closed after one interval although idle_close is 1h")
+	}
+	s.FlushDue(time.Now().Add(61 * time.Minute))
+	out, _ := filepath.Glob(filepath.Join(cfg.OutputDir, "*.pdf"))
+	if len(s.sessions) != 0 || len(out) != 1 {
+		t.Fatalf("patient not closed after idle_close: sessions %d, PDFs %v", len(s.sessions), out)
+	}
+}

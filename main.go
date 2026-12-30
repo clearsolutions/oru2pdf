@@ -17,7 +17,7 @@ import (
 )
 
 // version is shown at startup and matches the delivered zip name (oru2pdf-vN.zip).
-const version = "v12"
+const version = "v13"
 
 const usage = `oru2pdf %s
 
@@ -119,8 +119,8 @@ func serve(cfgPath string, stop <-chan struct{}) error {
 		return err
 	}
 	log.Info("oru2pdf %s started, listening on %s", version, cfg.Listen)
-	log.Info("output_dir=%s fallback_dir=%q filename=%q language=%s interval=%s idle_close=%s spot_immediate=%v include=%v skip_waveforms=%v include_alarms=%v debug=%v",
-		cfg.OutputDir, cfg.FallbackDir, cfg.Filename, cfg.Language, cfg.Interval, cfg.IdleClose, cfg.SpotImmediate, cfg.Include, cfg.SkipWaveforms, cfg.IncludeAlarms, cfg.Debug)
+	log.Info("output_dir=%s fallback_dir=%q filename=%q language=%s interval=%s idle_close=%s spot_immediate=%v spot_in_report=%v write_without_name=%v include=%v skip_waveforms=%v include_alarms=%v debug=%v",
+		cfg.OutputDir, cfg.FallbackDir, cfg.Filename, cfg.Language, cfg.Interval, cfg.IdleClose, cfg.SpotImmediate, cfg.SpotInReport, cfg.WriteWithoutName, cfg.Include, cfg.SkipWaveforms, cfg.IncludeAlarms, cfg.Debug)
 	if patientIDLen > 0 || visitIDLen > 0 {
 		log.Info("ID check: patient ID has %d characters, visit number %d (0 = not checked); a number in the wrong field is moved", patientIDLen, visitIDLen)
 	}

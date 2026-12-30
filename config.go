@@ -22,19 +22,22 @@ type Config struct {
 	Interval        Duration `yaml:"interval"`
 	IdleClose       Duration `yaml:"idle_close"`
 	SpotImmediate   bool     `yaml:"spot_immediate"`
+	SpotInReport    bool     `yaml:"spot_in_report"`
 	Include         []string `yaml:"include"`
 	SkipWaveforms   bool     `yaml:"skip_waveforms"`
 	IncludeAlarms   bool     `yaml:"include_alarms"`
 	// WriteWithoutPatient: also write PDFs for messages without a patient ID.
-	WriteWithoutPatient bool   `yaml:"write_without_patient"`
-	RawDir              string `yaml:"raw_dir"`
-	RawKeepDays         int    `yaml:"raw_keep_days"`
-	WorkDir             string `yaml:"work_dir"`
-	WorkKeepDays        int    `yaml:"work_keep_days"`
-	LogFile             string `yaml:"log_file"`
-	LogMaxMB            int    `yaml:"log_max_mb"`
-	LogKeep             int    `yaml:"log_keep"`
-	Debug               bool   `yaml:"debug"`
+	WriteWithoutPatient bool `yaml:"write_without_patient"`
+	// WriteWithoutName: also write PDFs for patients without a name.
+	WriteWithoutName bool   `yaml:"write_without_name"`
+	RawDir           string `yaml:"raw_dir"`
+	RawKeepDays      int    `yaml:"raw_keep_days"`
+	WorkDir          string `yaml:"work_dir"`
+	WorkKeepDays     int    `yaml:"work_keep_days"`
+	LogFile          string `yaml:"log_file"`
+	LogMaxMB         int    `yaml:"log_max_mb"`
+	LogKeep          int    `yaml:"log_keep"`
+	Debug            bool   `yaml:"debug"`
 }
 
 const ExampleConfig = `# oru2pdf configuration
@@ -79,11 +82,14 @@ language: en
 #          every parameter received in that window
 interval: 15m
 
-# Close a patient when no periodic data arrived for this long (discharge,
-# monitor disconnected, connection lost): the final report with the data
+# Close a patient when no data arrived for this long (monitor disconnected,
+# connection lost): the final report with the data
 # received so far is written at once instead of at the end of the interval.
 # New data after that starts again with an initial report. Must be longer than
-# the gateway's periodic send interval (60 s by default). 0 = off.
+# the gateway's periodic send interval (60 s by default); with a margin of a
+# few intervals one missed message does not split the report. A discharge on
+# the monitor (ADT^A03) closes the patient at once, whatever this value.
+# 0 = off.
 idle_close: 2m
 
 # One PDF per patient instead of one per interval: with work_dir set, every
@@ -102,6 +108,12 @@ work_keep_days: 7
 # Spot measurements (NIBP, quick temp, score, ...) and alarms get their own
 # PDF immediately regardless of interval, also with work_dir set.
 spot_immediate: true
+
+# With work_dir: add spot measurements and alarms of a patient who has a
+# running report as pages to that report instead of writing a PDF for each
+# (a monitor measuring NIBP every 10 minutes otherwise gives 6 files an hour).
+# A measurement taken before the first periodic data still gets its own PDF.
+spot_in_report: false
 
 # Which parameters to include. Match on MDC name (OBX-3.2) or code (OBX-3.1),
 # case-insensitive. Empty list = everything.
@@ -125,6 +137,12 @@ include_alarms: true
 # (the raw message is still saved in raw_dir). true = write the PDF; {pid} in
 # the file name then becomes "device-<device id>".
 write_without_patient: false
+
+# Patients without a name (number typed or scanned on the monitor, but not
+# found in the hospital system). true = write the PDF, {name} in the file name
+# becomes "unknown". false = no PDF, only a WARN line in the log, so a report
+# always carries both a number and a name.
+write_without_name: true
 
 # Save every received raw HL7 message as .hl7 here. Recommended: after a
 # restart or crash the periodic messages of the last <interval> are read back
@@ -172,17 +190,18 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, err
 	}
 	cfg := &Config{
-		Listen:        "0.0.0.0:3360",
-		Filename:      "P{pid}_V{visit}_{name}_{date}_{time}_{kind}.pdf",
-		Language:      "en",
-		IdleClose:     Duration{2 * time.Minute},
-		SpotImmediate: true,
-		SkipWaveforms: true,
-		IncludeAlarms: true,
-		RawKeepDays:   7,
-		WorkKeepDays:  7,
-		LogMaxMB:      20,
-		LogKeep:       5,
+		Listen:           "0.0.0.0:3360",
+		Filename:         "P{pid}_V{visit}_{name}_{date}_{time}_{kind}.pdf",
+		Language:         "en",
+		IdleClose:        Duration{2 * time.Minute},
+		SpotImmediate:    true,
+		SkipWaveforms:    true,
+		WriteWithoutName: true,
+		IncludeAlarms:    true,
+		RawKeepDays:      7,
+		WorkKeepDays:     7,
+		LogMaxMB:         20,
+		LogKeep:          5,
 	}
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)

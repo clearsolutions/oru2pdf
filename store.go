@@ -98,7 +98,14 @@ func (s *Store) Handle(o *ORU) {
 		s.log.Warn("message %s (%s, device %s) has no patient ID or visit number, no PDF (write_without_patient is false)", o.ControlID, o.Kind, o.DeviceID)
 		return
 	}
+	if o.PatientName() == "" && !s.cfg.WriteWithoutName {
+		s.log.Warn("message %s (%s, %s) has no patient name, no PDF (write_without_name is false)", o.ControlID, o.Kind, key)
+		return
+	}
 	immediate := s.cfg.Interval.D == 0 || (s.cfg.SpotImmediate && o.Kind != "periodic")
+	if immediate && o.Kind != "periodic" && s.cfg.SpotInReport && s.addToSession(key, o) {
+		return
+	}
 	if immediate {
 		s.write(o, "")
 		return
@@ -173,6 +180,42 @@ func (s *Store) closePrevious(device, key string) {
 	s.markReported(prevKey, time.Now())
 	s.mu.Unlock()
 	s.report(prevKey, sn.toORU(), T.Final+" - "+sn.subtitle())
+}
+
+// Discharge closes the patient of an ADT^A03 (discharge on the monitor) at
+// once: unreported data goes into a final report and the patient's PDF is
+// delivered, without waiting for idle_close.
+func (s *Store) Discharge(o *ORU) {
+	if !o.HasPatient() {
+		return
+	}
+	key := patientKey(o)
+	s.mu.Lock()
+	sn := s.snaps[key]
+	if sn != nil && sn.last.DeviceID != o.DeviceID {
+		s.mu.Unlock()
+		return // the patient is reporting through another monitor
+	}
+	delete(s.snaps, key)
+	if s.devPat[o.DeviceID] == key {
+		delete(s.devPat, o.DeviceID)
+	}
+	final := sn != nil && sn.dirty
+	if final {
+		s.markReported(key, time.Now())
+	}
+	s.mu.Unlock()
+	s.writeMu.Lock()
+	_, open := s.sessions[key]
+	s.writeMu.Unlock()
+	if sn == nil && !open {
+		return
+	}
+	s.log.Info("%s discharged on device %s, closing patient", key, o.DeviceID)
+	if final {
+		s.report(key, sn.toORU(), T.Final+" - "+sn.subtitle())
+	}
+	s.closeSession(key)
 }
 
 func (sn *snapshot) merge(o *ORU) {
@@ -250,6 +293,11 @@ func (s *Store) FlushDue(now time.Time) {
 			continue
 		}
 		if now.Before(sn.due) {
+			continue
+		}
+		if !sn.dirty && idle > 0 {
+			// Nothing to report; idle_close decides when the patient is closed.
+			sn.due = now.Add(s.cfg.Interval.D)
 			continue
 		}
 		if !sn.dirty {
@@ -379,6 +427,9 @@ func (s *Store) ReplayRaw(now time.Time) {
 		// A patient change was already reported before the restart.
 		s.switchDevice(o.DeviceID, key)
 		if !o.HasPatient() && !s.cfg.WriteWithoutPatient {
+			continue
+		}
+		if o.PatientName() == "" && !s.cfg.WriteWithoutName {
 			continue
 		}
 		if !st.ModTime().After(s.reported[key]) {
