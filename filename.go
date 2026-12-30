@@ -24,13 +24,16 @@ func safe(s string) string {
 // BuildFilename expands the template for the first ORU of a batch and returns
 // a path inside dir that does not exist yet (suffix -1, -2, ... if needed).
 func BuildFilename(dir, template string, o *ORU, kind string, now time.Time) string {
+	// {pid} and {visit} stay empty when the message does not have them, so a
+	// file name never shows one number in the place of the other.
 	pid := o.PatientID
-	if pid == "" && o.DeviceID != "" {
+	if !o.HasPatient() && o.DeviceID != "" {
 		// Only reached with write_without_patient: make the source visible.
 		pid = "device-" + o.DeviceID
 	}
 	r := strings.NewReplacer(
-		"{pid}", safe(pid),
+		"{pid}", unsafeChars.ReplaceAllString(pid, "_"),
+		"{visit}", unsafeChars.ReplaceAllString(o.VisitID, "_"),
 		"{name}", safe(o.PatientName()),
 		"{lastname}", safe(o.LastName),
 		"{firstname}", safe(o.FirstName),

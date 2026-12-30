@@ -30,7 +30,8 @@ type ORU struct {
 	SendingApp string
 	SendingFac string
 
-	PatientID string
+	PatientID string // PID-3
+	VisitID   string // PV1-19
 	LastName  string
 	FirstName string
 	DOB       string
@@ -52,6 +53,30 @@ type ORU struct {
 // PatientName returns "Last First" with empty parts dropped.
 func (o *ORU) PatientName() string {
 	return strings.TrimSpace(o.LastName + " " + o.FirstName)
+}
+
+// Expected length of a patient ID and of a visit number, set once from the
+// config at startup. 0 = not checked.
+var patientIDLen, visitIDLen int
+
+// HasPatient reports whether the message names a patient or a visit.
+func (o *ORU) HasPatient() bool {
+	return o.PatientID != "" || o.VisitID != ""
+}
+
+// fixIDs repairs a number that was scanned into the wrong field on the
+// monitor, going by its length: a value with the length of a visit number in
+// the patient ID field (or the other way round) is moved or swapped. A value
+// that fits neither length stays where it is.
+func (o *ORU) fixIDs() {
+	if patientIDLen == visitIDLen {
+		return
+	}
+	pWrong := visitIDLen > 0 && len(o.PatientID) == visitIDLen
+	vWrong := patientIDLen > 0 && len(o.VisitID) == patientIDLen
+	if pWrong && (o.VisitID == "" || vWrong) || vWrong && (o.PatientID == "" || pWrong) {
+		o.PatientID, o.VisitID = o.VisitID, o.PatientID
+	}
 }
 
 // ExtractORU maps a parsed message onto the ORU model. Non-ORU messages are
@@ -84,11 +109,7 @@ func ExtractORU(m *Message) (*ORU, error) {
 		fac := Comp(loc, 4)
 		o.DeviceID = Sub(fac, 1)
 		o.DeviceIP = Sub(fac, 2)
-		// Patients admitted through the ADT query arrive with an empty PID-3
-		// and their number in PV1-19 (visit number): use that as the ID.
-		if o.PatientID == "" {
-			o.PatientID = Comp(pv1.Field(19), 1)
-		}
+		o.VisitID = Comp(pv1.Field(19), 1)
 	}
 	if obr := m.Segment("OBR"); obr != nil {
 		o.OBRCode = strings.TrimSpace(Comp(obr.Field(4), 1))
@@ -105,6 +126,7 @@ func ExtractORU(m *Message) (*ORU, error) {
 	default:
 		o.Kind = "other"
 	}
+	o.fixIDs()
 	for _, obx := range m.All("OBX") {
 		ob := Observation{
 			SetID:  obx.Field(1),

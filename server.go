@@ -80,8 +80,8 @@ func (s *Server) handle(conn net.Conn) {
 		}
 		s.sendACK(conn, remote, msg, "AA", "")
 
-		s.log.Info("[%s] %s v%s ctrl=%s kind=%s patient=%q name=%q bed=%q device=%s obs=%d",
-			remote, oru.MsgType, oru.Version, oru.ControlID, oru.Kind, oru.PatientID, oru.PatientName(), oru.Bed, oru.DeviceID, len(oru.Obs))
+		s.log.Info("[%s] %s v%s ctrl=%s kind=%s patient=%q visit=%q name=%q bed=%q device=%s obs=%d",
+			remote, oru.MsgType, oru.Version, oru.ControlID, oru.Kind, oru.PatientID, oru.VisitID, oru.PatientName(), oru.Bed, oru.DeviceID, len(oru.Obs))
 		for _, ob := range oru.Obs {
 			s.log.Debug("    OBX %-3s %-6s %-40s %-12s %-20s range=%s flag=%s st=%s t=%s",
 				ob.SetID, ob.Code, ob.Name, short(ob.Value, 12), ob.Unit, ob.Range, ob.Flag, ob.Status, ob.Time)

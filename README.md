@@ -96,10 +96,20 @@ Every page is saved to disk (`pages.jsonl`) before the PDF is rebuilt, so a
 crash or power loss costs at most the page that was being written. A patient
 monitored for 48 hours at `interval: 15m` gives about 190 pages.
 
-The patient ID is read from PID-3. When that is empty (patient admitted through
-the ADT query), the visit number in PV1-19 is used instead.
+### Patient ID and visit number
 
-Messages **without a patient ID** (monitor measuring while nobody is admitted)
+The patient ID is read from PID-3 (`{pid}`) and the visit number from PV1-19
+(`{visit}`). They are never mixed up: a patient admitted with a visit number
+only gets a file name like `P_V12345678_...`, with `{pid}` left empty. Both
+numbers are printed in the report.
+
+Staff sometimes scan the visit barcode into the patient ID field or the other
+way round. If the two numbers have a different, fixed length in your hospital,
+set `patient_id_length` and `visit_id_length`: a number with the length of the
+other field is then moved to where it belongs (or the two are swapped). A
+number that fits neither length is left where the monitor put it.
+
+Messages **without a patient ID and visit number** (monitor measuring while nobody is admitted)
 produce no PDF by default, only a `WARN` line in the log. Set
 `write_without_patient: true` to write them anyway; `{pid}` in the file name
 then becomes `device-<device id>`.
@@ -114,7 +124,8 @@ template. Restart oru2pdf after a change.
 | `listen`                | `0.0.0.0:3360`                            | address and port the gateway sends to |
 | `output_dir`            | (required)                                | folder for the PDFs; may be a network share |
 | `fallback_dir`          | empty                                     | local folder used while `output_dir` is unreachable |
-| `filename`              | `{pid}_{name}_{date}_{time}_{kind}.pdf`   | file name template, see below |
+| `filename`              | `P{pid}_V{visit}_{name}_{date}_{time}_{kind}.pdf` | file name template, see below |
+| `patient_id_length`, `visit_id_length` | `0`, `0` = no check        | expected length of the two numbers; used to correct a number scanned into the wrong field, see [above](#patient-id-and-visit-number) |
 | `language`              | `en`                                      | report text: `en`, `fr` or `nl` |
 | `interval`              | `0`                                       | how often periodic data is reported (`15m`, `1h`, `0` = every message) |
 | `idle_close`            | `2m`                                      | no data for this long closes the patient with a final report; `0` = off. Must be longer than the gateway's send interval |
@@ -122,7 +133,7 @@ template. Restart oru2pdf after a change.
 | `include`               | empty = everything                        | only these parameters (MDC name or code) |
 | `skip_waveforms`        | `true`                                    | leave waveform rows out |
 | `include_alarms`        | `true`                                    | write PDFs for alarm events |
-| `write_without_patient` | `false`                                   | write PDFs for messages without a patient ID |
+| `write_without_patient` | `false`                                   | write PDFs for messages without a patient ID and visit number |
 | `raw_dir`               | empty                                     | keep every received message as `.hl7`; needed to recover after a restart |
 | `raw_keep_days`         | `7`                                       | delete raw files older than this; `0` = keep forever |
 | `work_dir`              | empty = one PDF per interval              | local folder for the running PDF per patient, see [above](#one-pdf-per-patient-work_dir) |
@@ -134,7 +145,7 @@ template. Restart oru2pdf after a change.
 The `config.yaml` in the zip sets `interval: 15m` and the folders under
 `C:\oru2pdf\`.
 
-**File name placeholders:** `{pid}` `{name}` `{lastname}` `{firstname}` `{bed}`
+**File name placeholders:** `{pid}` (patient ID) `{visit}` (visit number) `{name}` `{lastname}` `{firstname}` `{bed}`
 `{dept}` `{device}` `{date}` `{time}` (moment the PDF is made, `YYYYMMDD` /
 `HHMMSS`) `{kind}` (`periodic` / `aperiodic` / `alarm`) `{msgid}`. Characters
 Windows does not allow in file names become `_`. If the name already exists,
@@ -189,7 +200,7 @@ tell what went wrong and what happened to the data. The log file is rotated at
   is delivered at the next start. Files in `fallback_dir` are never deleted
   automatically.
 - **Many monitors:** every connection is handled on its own; a bad message
-  only closes that connection. Patients are kept apart by patient ID, else by
+  only closes that connection. Patients are kept apart by patient ID, else by visit number, else by
   department + bed, else by device ID.
 
 ## Test without a gateway
@@ -208,7 +219,7 @@ messages from your own gateway the same way.
 | Symptom | Check |
 |---------|-------|
 | Nothing in the log when the monitor measures | Is the channel in the gateway Config tool pointing at the right IP and port, and was the gateway restarted? Is the port open in the firewall? |
-| `no patient ID, no PDF` | No patient is admitted on the monitor (PID-3 and PV1-19 both empty). Admit one, or set `write_without_patient: true`. |
+| `no patient ID or visit number, no PDF` | No patient is admitted on the monitor (PID-3 and PV1-19 both empty). Admit one, or set `write_without_patient: true`. |
 | `listen ...: bind: Only one usage of each socket address` | Another program (or a second oru2pdf) already uses the port. |
 | `write PDF in ...: ... using fallback_dir` | `output_dir` is not reachable or not writable for the service account. A service running as Local System cannot reach most network shares; run it under an account that can. |
 | Reports arrive later than expected | Periodic data is bundled per `interval`. Use a shorter interval or `0`. |

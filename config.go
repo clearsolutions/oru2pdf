@@ -12,17 +12,19 @@ import (
 
 // Config is loaded from a YAML file; see ExampleConfig for documentation.
 type Config struct {
-	Listen        string   `yaml:"listen"`
-	OutputDir     string   `yaml:"output_dir"`
-	FallbackDir   string   `yaml:"fallback_dir"`
-	Filename      string   `yaml:"filename"`
-	Language      string   `yaml:"language"`
-	Interval      Duration `yaml:"interval"`
-	IdleClose     Duration `yaml:"idle_close"`
-	SpotImmediate bool     `yaml:"spot_immediate"`
-	Include       []string `yaml:"include"`
-	SkipWaveforms bool     `yaml:"skip_waveforms"`
-	IncludeAlarms bool     `yaml:"include_alarms"`
+	Listen          string   `yaml:"listen"`
+	OutputDir       string   `yaml:"output_dir"`
+	FallbackDir     string   `yaml:"fallback_dir"`
+	Filename        string   `yaml:"filename"`
+	PatientIDLength int      `yaml:"patient_id_length"`
+	VisitIDLength   int      `yaml:"visit_id_length"`
+	Language        string   `yaml:"language"`
+	Interval        Duration `yaml:"interval"`
+	IdleClose       Duration `yaml:"idle_close"`
+	SpotImmediate   bool     `yaml:"spot_immediate"`
+	Include         []string `yaml:"include"`
+	SkipWaveforms   bool     `yaml:"skip_waveforms"`
+	IncludeAlarms   bool     `yaml:"include_alarms"`
 	// WriteWithoutPatient: also write PDFs for messages without a patient ID.
 	WriteWithoutPatient bool   `yaml:"write_without_patient"`
 	RawDir              string `yaml:"raw_dir"`
@@ -49,11 +51,22 @@ output_dir: "C:\\oru2pdf\\reports"
 fallback_dir: "C:\\oru2pdf\\fallback"
 
 # File name template. Placeholders:
-#   {pid} {name} {lastname} {firstname} {bed} {dept} {device}
+#   {pid} (patient ID, PID-3) {visit} (visit number, PV1-19)
+#   {name} {lastname} {firstname} {bed} {dept} {device}
 #   {date} {time} (YYYYMMDD / HHMMSS of PDF creation)
 #   {kind} (periodic / aperiodic / alarm) {msgid} (MSH-10 of first message)
+# {pid} and {visit} are left empty when the monitor did not send them, e.g.
+# "P_V12345678_..." for a patient admitted with a visit number only.
 # Characters not allowed in Windows file names are replaced by '_'.
-filename: "{pid}_{name}_{date}_{time}_{kind}.pdf"
+filename: "P{pid}_V{visit}_{name}_{date}_{time}_{kind}.pdf"
+
+# Length of a patient ID and of a visit number in your hospital. When both are
+# set (and differ), a number that was scanned into the wrong field on the
+# monitor is put where it belongs: a value with the length of a visit number
+# in the patient ID field is moved to {visit}, and the other way round.
+# 0 = no check, the fields are used as the monitor sends them.
+patient_id_length: 0
+visit_id_length: 0
 
 # Language of the fixed texts in the PDF: en, fr or nl. Parameter names and
 # units come from the monitor and are not translated.
@@ -107,7 +120,7 @@ skip_waveforms: true
 # Also write PDFs for alarm events (ORU^R40).
 include_alarms: true
 
-# Messages without a patient ID (monitor measuring while no patient is
+# Messages without a patient ID and visit number (monitor measuring while no patient is
 # admitted, e.g. after a discharge). false = no PDF, only a WARN line in the log
 # (the raw message is still saved in raw_dir). true = write the PDF; {pid} in
 # the file name then becomes "device-<device id>".
@@ -160,7 +173,7 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	cfg := &Config{
 		Listen:        "0.0.0.0:3360",
-		Filename:      "{pid}_{name}_{date}_{time}_{kind}.pdf",
+		Filename:      "P{pid}_V{visit}_{name}_{date}_{time}_{kind}.pdf",
 		Language:      "en",
 		IdleClose:     Duration{2 * time.Minute},
 		SpotImmediate: true,
@@ -183,6 +196,12 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	if cfg.Interval.D < 0 || cfg.IdleClose.D < 0 {
 		return nil, fmt.Errorf("%s: interval and idle_close must be >= 0", path)
+	}
+	if cfg.PatientIDLength < 0 || cfg.VisitIDLength < 0 {
+		return nil, fmt.Errorf("%s: patient_id_length and visit_id_length must be >= 0", path)
+	}
+	if cfg.PatientIDLength > 0 && cfg.PatientIDLength == cfg.VisitIDLength {
+		return nil, fmt.Errorf("%s: patient_id_length and visit_id_length are equal, so the two cannot be told apart; set both to 0 to switch the check off", path)
 	}
 	if !strings.HasSuffix(strings.ToLower(cfg.Filename), ".pdf") {
 		cfg.Filename += ".pdf"

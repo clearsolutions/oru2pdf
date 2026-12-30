@@ -58,6 +58,7 @@ func pdfReport(pdf *fpdf.Fpdf, tr func(string) string, first *ORU, subtitle stri
 		pdf.CellFormat(0, 6, tr(v), "", 1, "L", false, 0, "")
 	}
 	kv(T.PatientID, first.PatientID)
+	kv(T.VisitID, first.VisitID)
 	kv(T.Name, first.PatientName())
 	kv(T.DOB, fmtTS(first.DOB))
 	kv(T.Sex, first.Sex)

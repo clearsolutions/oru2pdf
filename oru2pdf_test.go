@@ -463,26 +463,97 @@ func TestLanguagesComplete(t *testing.T) {
 	}
 }
 
-func TestPatientIDFromVisitNumber(t *testing.T) {
-	raw := "MSH|^~\\&|EDAN|Gateway|||20261130134500||ORU^R01^ORU_R01|c1|P|2.5\r" +
-		"PID|||||Doe^John||19700101|M\r" +
-		"PV1|||UR1^^^dev1&10.0.0.1|||||||||||||||0|V123\r" +
-		"OBR|||||||20261130134500\r"
-	m, err := Parse([]byte(raw))
-	if err != nil {
+// PID-3 is the patient ID and PV1-19 the visit number; neither stands in for
+// the other.
+func TestPatientAndVisitID(t *testing.T) {
+	extract := func(pid3, pv119 string) *ORU {
+		t.Helper()
+		raw := "MSH|^~\\&|EDAN|Gateway|||20261130134500||ORU^R01^ORU_R01|c1|P|2.5\r" +
+			"PID|||" + pid3 + "||Doe^John||19700101|M\r" +
+			"PV1|||UR1^^^dev1&10.0.0.1|||||||||||||||0|" + pv119 + "\r" +
+			"OBR|||||||20261130134500\r"
+		m, err := Parse([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		o, err := ExtractORU(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	check := func(what string, o *ORU, pid, visit string) {
+		t.Helper()
+		if o.PatientID != pid || o.VisitID != visit {
+			t.Errorf("%s: patient %q visit %q, want %q %q", what, o.PatientID, o.VisitID, pid, visit)
+		}
+	}
+	check("visit only", extract("", "12345678"), "", "12345678")
+	check("both", extract("1234567", "12345678"), "1234567", "12345678")
+	if k := patientKey(extract("", "12345678")); k != "visit:12345678" {
+		t.Errorf("key = %s", k)
+	}
+	// Without lengths nothing is moved.
+	check("no check", extract("12345678", ""), "12345678", "")
+
+	patientIDLen, visitIDLen = 7, 8
+	defer func() { patientIDLen, visitIDLen = 0, 0 }()
+	check("visit in patient field", extract("12345678", ""), "", "12345678")
+	check("patient in visit field", extract("", "1234567"), "1234567", "")
+	check("swapped", extract("12345678", "1234567"), "1234567", "12345678")
+	check("already right", extract("1234567", "12345678"), "1234567", "12345678")
+	check("other length stays", extract("ABC", ""), "ABC", "")
+	check("two visit numbers stay", extract("12345678", "87654321"), "12345678", "87654321")
+}
+
+func TestFilenameVisit(t *testing.T) {
+	now := time.Date(2026, 12, 30, 13, 5, 9, 0, time.UTC)
+	tpl := "P{pid}_V{visit}_{name}_{date}_{time}_{kind}.pdf"
+	for _, c := range []struct {
+		o    ORU
+		want string
+	}{
+		{ORU{VisitID: "12345678", LastName: "Doe"}, "P_V12345678_Doe_20261230_130509_periodic.pdf"},
+		{ORU{PatientID: "1234567", LastName: "Doe"}, "P1234567_V_Doe_20261230_130509_periodic.pdf"},
+		{ORU{PatientID: "1234567", VisitID: "12345678"}, "P1234567_V12345678_unknown_20261230_130509_periodic.pdf"},
+		{ORU{DeviceID: "D1"}, "Pdevice-D1_V_unknown_20261230_130509_periodic.pdf"},
+	} {
+		if got := filepath.Base(BuildFilename(t.TempDir(), tpl, &c.o, "periodic", now)); got != c.want {
+			t.Errorf("got %s, want %s", got, c.want)
+		}
+	}
+}
+
+// A session saved by v11 has the visit number in the patient ID field; after
+// the upgrade it continues under the same key as new messages.
+func TestSessionFromOlderVersion(t *testing.T) {
+	patientIDLen, visitIDLen = 7, 8
+	defer func() { patientIDLen, visitIDLen = 0, 0 }()
+	cfg := sessionCfg(t)
+	cfg.Filename = "P{pid}_V{visit}_{kind}.pdf"
+	dir := filepath.Join(cfg.WorkDir, "pid_12345678_20261230-100000")
+	old := periodicORU(t)
+	old.PatientID, old.VisitID = "12345678", ""
+	if err := appendPage(dir, pageRecord{Key: "pid:12345678", T: time.Now(), Subtitle: "x", O: old}); err != nil {
 		t.Fatal(err)
 	}
-	o, err := ExtractORU(m)
-	if err != nil {
-		t.Fatal(err)
+	log, _ := NewLogger("", 0, 0, false)
+	s := NewStore(cfg, log)
+	s.LoadSessions()
+	sess := s.sessions["visit:12345678"]
+	if sess == nil {
+		t.Fatalf("session not resumed under visit key: %v", s.sessions)
 	}
-	if o.PatientID != "V123" {
-		t.Fatalf("PatientID = %q, want V123 (from PV1-19)", o.PatientID)
+	o := periodicORU(t)
+	o.PatientID, o.VisitID = "", "12345678"
+	s.report(patientKey(o), o, "y")
+	s.closeSession("visit:12345678")
+	files, _ := filepath.Glob(filepath.Join(cfg.OutputDir, "*.pdf"))
+	if len(files) != 1 || pdfPages(t, files[0]) != 2 {
+		t.Fatalf("want one PDF with 2 pages, got %v", files)
 	}
-	// PID-3 wins when present.
-	m, _ = Parse([]byte(strings.Replace(raw, "PID|||||", "PID|||P9||", 1)))
-	if o, _ = ExtractORU(m); o.PatientID != "P9" {
-		t.Fatalf("PatientID = %q, want P9 (from PID-3)", o.PatientID)
+	if !strings.HasPrefix(filepath.Base(files[0]), "P_V12345678_") {
+		t.Errorf("file name %s", filepath.Base(files[0]))
 	}
 }
 

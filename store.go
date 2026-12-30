@@ -69,6 +69,8 @@ func patientKey(o *ORU) string {
 	switch {
 	case o.PatientID != "":
 		return "pid:" + o.PatientID
+	case o.VisitID != "":
+		return "visit:" + o.VisitID
 	case o.Bed != "":
 		return "bed:" + o.Dept + "/" + o.Bed
 	case o.DeviceID != "":
@@ -92,8 +94,8 @@ func (s *Store) Handle(o *ORU) {
 		s.log.Warn("message %s has no observations left after filtering, no PDF", o.ControlID)
 		return
 	}
-	if o.PatientID == "" && !s.cfg.WriteWithoutPatient {
-		s.log.Warn("message %s (%s, device %s) has no patient ID, no PDF (write_without_patient is false)", o.ControlID, o.Kind, o.DeviceID)
+	if !o.HasPatient() && !s.cfg.WriteWithoutPatient {
+		s.log.Warn("message %s (%s, device %s) has no patient ID or visit number, no PDF (write_without_patient is false)", o.ControlID, o.Kind, o.DeviceID)
 		return
 	}
 	immediate := s.cfg.Interval.D == 0 || (s.cfg.SpotImmediate && o.Kind != "periodic")
@@ -376,7 +378,7 @@ func (s *Store) ReplayRaw(now time.Time) {
 		key := patientKey(o)
 		// A patient change was already reported before the restart.
 		s.switchDevice(o.DeviceID, key)
-		if o.PatientID == "" && !s.cfg.WriteWithoutPatient {
+		if !o.HasPatient() && !s.cfg.WriteWithoutPatient {
 			continue
 		}
 		if !st.ModTime().After(s.reported[key]) {

@@ -166,7 +166,10 @@ func readSession(dir string) (key string, sess *session, bad int) {
 			bad++
 			continue
 		}
-		key = rec.Key
+		// Pages saved before an upgrade or a change of the ID lengths get the
+		// same patient ID / visit number as new messages.
+		rec.O.fixIDs()
+		key = patientKey(rec.O)
 		sess.pages = append(sess.pages, pdfPage{O: rec.O, Subtitle: rec.Subtitle, T: rec.T})
 	}
 	if len(sess.pages) == 0 {
