@@ -49,25 +49,39 @@ func (s *Store) report(key string, o *ORU, subtitle string) {
 	sess := s.sessions[key]
 	if sess == nil {
 		sess = &session{dir: filepath.Join(s.cfg.WorkDir, safe(key)+"_"+now.Format("20060102-150405")), start: now}
-	} else if subtitle == T.Initial {
+	} else if subtitle == T.Initial && sess.hasPeriodic() {
 		// Data resumed after a restart: not the first page of this PDF.
 		subtitle = fmt.Sprintf(T.Current, fmtTS(o.OBRTime), fmtTS(o.OBRTime))
 	}
 	s.addPageLocked(key, sess, o, subtitle, now)
 }
 
-// addToSession adds a spot message as a page to the patient's running report.
-// Returns false when the patient has none, so the caller writes a PDF.
-func (s *Store) addToSession(key string, o *ORU) bool {
-	s.writeMu.Lock()
-	sess := s.sessions[key]
-	if sess != nil {
-		s.addPageLocked(key, sess, o, "", time.Now())
+// hasPeriodic reports whether the session holds a periodic report page.
+func (sess *session) hasPeriodic() bool {
+	for _, p := range sess.pages {
+		if p.O.Kind == "periodic" {
+			return true
+		}
 	}
-	s.writeMu.Unlock()
-	if sess == nil {
+	return false
+}
+
+// addToSession adds a spot message as a page to the patient's report. A
+// patient without a running report gets one: periodic data that follows is
+// added to it, and without periodic data it is closed after idle_close.
+// Returns false without work_dir, so the caller writes a PDF.
+func (s *Store) addToSession(key string, o *ORU) bool {
+	if s.cfg.WorkDir == "" {
 		return false
 	}
+	now := time.Now()
+	s.writeMu.Lock()
+	sess := s.sessions[key]
+	if sess == nil {
+		sess = &session{dir: filepath.Join(s.cfg.WorkDir, safe(key)+"_"+now.Format("20060102-150405")), start: now}
+	}
+	s.addPageLocked(key, sess, o, "", now)
+	s.writeMu.Unlock()
 	// The patient is still there: do not close on idle_close.
 	s.mu.Lock()
 	if sn := s.snaps[key]; sn != nil {
@@ -137,10 +151,13 @@ func (s *Store) closeSessionLocked(key string) {
 		return
 	}
 	delete(s.sessions, key)
-	// The last page has the most complete patient data for the file name; the
-	// file is the periodic report, also when its last page is a spot message.
+	// The last page has the most complete patient data for the file name; a
+	// file with a periodic page is the periodic report, also when its last
+	// page is a spot message.
 	last := *sess.pages[len(sess.pages)-1].O
-	last.Kind = "periodic"
+	if sess.hasPeriodic() {
+		last.Kind = "periodic"
+	}
 	o := &last
 	if !s.deliver(o, sess.pages, sess.start) {
 		s.log.Error("session of %s (%d page(s)) could not be delivered, kept in %s; it is retried at the next start", key, len(sess.pages), sess.dir)

@@ -17,7 +17,7 @@ import (
 )
 
 // version is shown at startup and matches the delivered zip name (oru2pdf-vN.zip).
-const version = "v13"
+const version = "v14"
 
 const usage = `oru2pdf %s
 

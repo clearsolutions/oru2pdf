@@ -91,10 +91,12 @@ Every periodic report in the table above then becomes a page of the same PDF:
 - Stopping the service does not close the PDF: after a start the same PDF
   continues, as long as data arrives again within `idle_close`.
 - Single measurements and alarms still get a PDF of their own, at once. Set
-  `spot_in_report: true` to add them as pages to the patient's PDF instead,
-  as long as that PDF is running; a monitor that measures NIBP every 10
-  minutes otherwise gives six extra files an hour. A measurement taken before
-  the first periodic data still gets its own PDF.
+  `spot_in_report: true` to add them as pages to the patient's PDF instead;
+  a monitor that measures NIBP every 10 minutes otherwise gives six extra
+  files an hour. A measurement taken before the first periodic data opens the
+  PDF. When no periodic data follows, the measurements of that patient are
+  delivered together as one PDF after `idle_close` (or at once on a discharge
+  on the monitor), so such a PDF arrives later than without this option.
 - Give `idle_close` a margin of a few send intervals (for example `30m`): a
   single missed message then does not split the PDF, and a discharge on the
   monitor still closes it at once.
@@ -142,7 +144,7 @@ template. Restart oru2pdf after a change.
 | `interval`              | `0`                                       | how often periodic data is reported (`15m`, `1h`, `0` = every message) |
 | `idle_close`            | `2m`                                      | no data for this long closes the patient with a final report; `0` = off. Must be longer than the gateway's send interval, preferably a few times |
 | `spot_immediate`        | `true`                                    | single measurements and alarms get their own PDF at once |
-| `spot_in_report`        | `false`                                   | with `work_dir`: single measurements and alarms become pages of the patient's running PDF |
+| `spot_in_report`        | `false`                                   | with `work_dir`: single measurements and alarms become pages of the patient's PDF instead of a PDF each |
 | `include`               | empty = everything                        | only these parameters (MDC name or code) |
 | `skip_waveforms`        | `true`                                    | leave waveform rows out |
 | `include_alarms`        | `true`                                    | write PDFs for alarm events |

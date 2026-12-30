@@ -109,10 +109,13 @@ work_keep_days: 7
 # PDF immediately regardless of interval, also with work_dir set.
 spot_immediate: true
 
-# With work_dir: add spot measurements and alarms of a patient who has a
-# running report as pages to that report instead of writing a PDF for each
-# (a monitor measuring NIBP every 10 minutes otherwise gives 6 files an hour).
-# A measurement taken before the first periodic data still gets its own PDF.
+# With work_dir: add spot measurements and alarms as pages to the patient's
+# report instead of writing a PDF for each (a monitor measuring NIBP every 10
+# minutes otherwise gives 6 files an hour). A measurement taken before the
+# first periodic data opens the report; when no periodic data follows, the
+# measurements of that patient are delivered together as one PDF after
+# idle_close (or after interval when idle_close is 0), or at once on a
+# discharge on the monitor.
 spot_in_report: false
 
 # Which parameters to include. Match on MDC name (OBX-3.2) or code (OBX-3.1),

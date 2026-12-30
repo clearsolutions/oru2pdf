@@ -773,8 +773,8 @@ func spotORU(t *testing.T) *ORU {
 	return o
 }
 
-// spot_in_report: a spot measurement of a patient with a running report is a
-// page of that report; before the first periodic data it is a PDF of its own.
+// spot_in_report: spot measurements are pages of the patient's report, also
+// the one taken before the first periodic data.
 func TestSessionSpotInReport(t *testing.T) {
 	cfg := sessionCfg(t)
 	cfg.SpotImmediate, cfg.SpotInReport, cfg.WriteWithoutName = true, true, true
@@ -784,39 +784,52 @@ func TestSessionSpotInReport(t *testing.T) {
 		out, _ := filepath.Glob(filepath.Join(cfg.OutputDir, "*.pdf"))
 		return out
 	}
-	s.Handle(spotORU(t)) // no report running yet
-	if out := pdfs(); len(out) != 1 || !strings.Contains(out[0], "aperiodic") {
-		t.Fatalf("spot before the report: want its own PDF, got %v", out)
-	}
+	s.Handle(spotORU(t)) // opens the report
 	s.Handle(periodicORU(t))
 	s.Handle(spotORU(t))
-	s.Handle(spotORU(t))
-	if out := pdfs(); len(out) != 1 {
-		t.Fatalf("spot during the report must not give a PDF, got %v", out)
+	if out := pdfs(); len(out) != 0 {
+		t.Fatalf("spot must not give a PDF of its own, got %v", out)
 	}
 	key := patientKey(periodicORU(t))
+	if got := s.sessions[key].pages[1].Subtitle; got != T.Initial {
+		t.Errorf("first periodic page after a spot: subtitle %q, want the initial report", got)
+	}
 	// The spot counts as a sign of life for idle_close.
 	s.mu.Lock()
 	s.snaps[key].lastRx = time.Now().Add(-time.Hour)
 	s.mu.Unlock()
 	s.Handle(spotORU(t))
 	s.FlushDue(time.Now())
-	if out := pdfs(); len(out) != 1 {
+	if out := pdfs(); len(out) != 0 {
 		t.Fatalf("report closed although a spot just arrived: %v", out)
 	}
 	s.closeSession(key)
 	out := pdfs()
-	if len(out) != 2 {
-		t.Fatalf("want spot PDF + report, got %v", out)
+	// Named periodic although its first and last page are spot messages.
+	if len(out) != 1 || !strings.HasSuffix(out[0], "_periodic.pdf") || pdfPages(t, out[0]) != 4 {
+		t.Fatalf("want one _periodic.pdf with 4 pages, got %v", out)
 	}
-	for _, f := range out {
-		if strings.Contains(f, "aperiodic") {
-			continue
-		}
-		// File is named periodic although its last page is a spot message.
-		if !strings.HasSuffix(f, "_periodic.pdf") || pdfPages(t, f) != 4 {
-			t.Errorf("report %s has %d page(s), want _periodic.pdf with 4", filepath.Base(f), pdfPages(t, f))
-		}
+}
+
+// spot_in_report without periodic data: the spots are delivered together
+// after idle_close, named after their own kind.
+func TestSessionSpotOnly(t *testing.T) {
+	cfg := sessionCfg(t)
+	cfg.SpotImmediate, cfg.SpotInReport, cfg.WriteWithoutName = true, true, true
+	cfg.IdleClose = Duration{30 * time.Minute}
+	log, _ := NewLogger("", 0, 0, false)
+	s := NewStore(cfg, log)
+	s.Handle(spotORU(t))
+	s.Handle(spotORU(t))
+	s.FlushDue(time.Now().Add(29 * time.Minute))
+	out, _ := filepath.Glob(filepath.Join(cfg.OutputDir, "*.pdf"))
+	if len(out) != 0 {
+		t.Fatalf("delivered before idle_close: %v", out)
+	}
+	s.FlushDue(time.Now().Add(31 * time.Minute))
+	out, _ = filepath.Glob(filepath.Join(cfg.OutputDir, "*.pdf"))
+	if len(out) != 1 || !strings.HasSuffix(out[0], "_aperiodic.pdf") || pdfPages(t, out[0]) != 2 {
+		t.Fatalf("want one _aperiodic.pdf with 2 pages, got %v", out)
 	}
 }
 
